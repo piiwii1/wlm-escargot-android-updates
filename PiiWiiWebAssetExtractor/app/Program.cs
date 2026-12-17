@@ -76,6 +76,8 @@ internal sealed class MainForm : Form
     private readonly Button btnPause = AccentButton("PAUSE CAPTURE");
     private CoreWebView2DevToolsProtocolEventReceiver? failedReceiver;
     private bool exporting;
+    private string? lastExportPath;
+    private readonly Button btnOpenExport = AccentButton("OUVRIR LE DOSSIER DU ZIP");
     private readonly Button btnTargetStart = AccentButton("🎯 SÉLECTIONNER UNE ZONE");
     private readonly Button btnTargetDone = AccentButton("📦 EXTRAIRE CETTE ZONE");
     private readonly Button btnSettings = SmallButton("⚙ Outils avancés");
@@ -132,7 +134,7 @@ internal sealed class MainForm : Form
 
     public MainForm()
     {
-        Text = "PiiWii Code Capture 1.2.5";
+        Text = "PiiWii Code Capture 1.2.6";
         Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Width = 1380;
         Height = 900;
@@ -156,6 +158,12 @@ internal sealed class MainForm : Form
             }
         };
         btnFindCode.Click += async (_, _) => await ScanCurrentSiteAndCreateZipAsync();
+        btnOpenExport.Enabled = false;
+        btnOpenExport.Click += (_, _) =>
+        {
+            if (lastExportPath != null && File.Exists(lastExportPath))
+                Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{lastExportPath}\"") { UseShellExecute = true });
+        };
         btnNetwork.Click += async (_, _) => await ExportNetworkOnlyAsync();
         btnPause.Click += (_, _) =>
         {
@@ -181,8 +189,8 @@ internal sealed class MainForm : Form
         btnEngine.Click += async (_, _) => await FindEngineAsync();
         btnMark.Click += (_, _) => MarkCurrentState();
         btnPack.Click += async (_, _) => await CreateChatGptPackAsync(true);
-        btnBack.Click += (_, _) => { if (web.CanGoBack) web.GoBack(); };
-        btnReload.Click += (_, _) => web.Reload();
+        btnBack.Click += (_, _) => { if (!exporting && web.CanGoBack) web.GoBack(); };
+        btnReload.Click += (_, _) => { if (!exporting) web.Reload(); };
         btnNoCache.Click += async (_, _) => await ReloadNoCacheAsync();
         btnDevTools.Click += (_, _) => web.CoreWebView2?.OpenDevToolsWindow();
         txtSearch.TextChanged += (_, _) => RefreshGrid();
@@ -261,11 +269,12 @@ internal sealed class MainForm : Form
         urlRow.Controls.Add(txtUrl, 0, 0);
         urlRow.Controls.Add(btnOpenSite, 1, 0);
 
-        var modeLabel = new Label { Text = "Que veux-tu récupérer ?", AutoSize = true, ForeColor = Color.FromArgb(190, 195, 205), Font = new Font("Segoe UI Semibold", 9.5f), Margin = new Padding(0, 4, 0, 6) };
+        var modeLabel = new Label { Text = "Export local : le ZIP brut peut contenir des données privées. Vérifie-le avant de le partager.", AutoSize = true, ForeColor = Color.FromArgb(190, 195, 205), Font = new Font("Segoe UI Semibold", 9.5f), Margin = new Padding(0, 4, 0, 6) };
         var actionRow = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, WrapContents = true, Margin = new Padding(0) };
         actionRow.Controls.Add(btnFindCode);
         actionRow.Controls.Add(btnNetwork);
         actionRow.Controls.Add(btnPause);
+        actionRow.Controls.Add(btnOpenExport);
         actionRow.Controls.Add(btnTargetStart);
         actionRow.Controls.Add(btnTargetDone);
         actionRow.Controls.Add(lblTarget);
@@ -508,6 +517,7 @@ internal sealed class MainForm : Form
 
     private async Task OpenSiteAsync()
     {
+        if (exporting) return;
         if (!initialized || web.CoreWebView2 is null) return;
         var url = txtUrl.Text.Trim();
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || (uri.Scheme != "http" && uri.Scheme != "https"))
@@ -536,32 +546,20 @@ internal sealed class MainForm : Form
 
     private async Task ScanCurrentSiteAndCreateZipAsync()
     {
-        if (string.IsNullOrWhiteSpace(sessionDir) || !string.Equals(initialUrl, txtUrl.Text.Trim(), StringComparison.OrdinalIgnoreCase))
-            await OpenSiteAsync();
-        if (string.IsNullOrWhiteSpace(sessionDir)) return;
+        if (exporting) return;
+        if (string.IsNullOrWhiteSpace(sessionDir)) { SetStatus("Ouvre un site pour commencer une capture."); return; }
         targetHtml = null;
         targetSelector = null;
         targetSummary = null;
         lblTarget.Visible = false;
         btnTargetDone.Enabled = false;
-        if (exporting) return;
-        if (MessageBox.Show("Le ZIP complet contient les ressources et le HTML bruts. Vérifie les données privées avant de le partager. Pour un HAR filtré, utilise RÉSEAU — HAR. Continuer ?", "Export complet", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
-        exporting = true;
-        try
-        {
-            await WaitForCaptureQuietAsync();
-            await FindEngineAsync();
-            await CreateChatGptPackAsync(true);
-        }
-        finally { exporting = false; }
+        await CreateChatGptPackAsync(true);
     }
 
     private async Task StartVisualTargetingAsync()
     {
         if (web.CoreWebView2 is null) return;
-        if (string.IsNullOrWhiteSpace(sessionDir) || !string.Equals(initialUrl, txtUrl.Text.Trim(), StringComparison.OrdinalIgnoreCase))
-            await OpenSiteAsync();
-        if (string.IsNullOrWhiteSpace(sessionDir)) return;
+        if (exporting || string.IsNullOrWhiteSpace(sessionDir)) return;
 
         targetHtml = null;
         targetSelector = null;
@@ -660,6 +658,7 @@ internal sealed class MainForm : Form
 
     private async Task AnalyzeAsync(bool autoPack)
     {
+        if (exporting) return;
         if (!initialized || web.CoreWebView2 is null) return;
         var url = txtUrl.Text.Trim();
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || (uri.Scheme != "http" && uri.Scheme != "https"))
@@ -745,7 +744,7 @@ internal sealed class MainForm : Form
 
     private async Task ReloadNoCacheAsync()
     {
-        if (web.CoreWebView2 is null) return;
+        if (exporting || web.CoreWebView2 is null) return;
         try
         {
             await web.CoreWebView2.CallDevToolsProtocolMethodAsync("Network.setCacheDisabled", "{\"cacheDisabled\":true}");
@@ -960,7 +959,7 @@ internal sealed class MainForm : Form
             cache = new { }, timings = new { send = -1, wait = -1, receive = -1 },
             _resourceType = x.ResourceType, _bodyCaptured = x.BodyCaptured, _failure = x.Failure
         }).ToArray();
-        var har = new { log = new { version = "1.2", creator = new { name = "PiiWii Code Capture", version = "1.2.5" }, pages = Array.Empty<object>(), entries, comment = "Filtrage des en-têtes, cookies, paramètres URL et clés JSON sensibles. Vérification humaine indispensable. Les réponses non JSON et champs sensibles sont omis. Les timings non mesurés valent -1." } };
+        var har = new { log = new { version = "1.2", creator = new { name = "PiiWii Code Capture", version = "1.2.6" }, pages = Array.Empty<object>(), entries, comment = "Filtrage des en-têtes, cookies, paramètres URL et clés JSON sensibles. Vérification humaine indispensable. Les réponses non JSON et champs sensibles sont omis. Les timings non mesurés valent -1." } };
         await File.WriteAllTextAsync(path, JsonSerializer.Serialize(har, new JsonSerializerOptions { WriteIndented = true, DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull }), Encoding.UTF8);
         if (choosePath) SetStatus("🟢 HAR exporté");
         return path;
@@ -1011,7 +1010,16 @@ internal sealed class MainForm : Form
 
     private async Task<string?> CreateChatGptPackAsync(bool reveal)
     {
-        if (string.IsNullOrWhiteSpace(sessionDir)) return null;
+        if (exporting || string.IsNullOrWhiteSpace(sessionDir)) return null;
+        exporting = true;
+        btnFindCode.Enabled = false;
+        btnPack.Enabled = false;
+        btnTargetDone.Enabled = false;
+        btnOpenSite.Enabled = false;
+        try
+        {
+        // Snapshot the current page before any lengthy export work, without navigating.
+        await SaveDomFinalAsync();
         await DownloadAllToSessionSilentlyAsync();
         var snapshot = SnapshotItems();
         var jsInteresting = await ScoreJsAsync(snapshot);
@@ -1041,21 +1049,38 @@ internal sealed class MainForm : Form
 
         Directory.CreateDirectory(Log.Root);
         var site = GetSiteSlug();
-        var zip = Path.Combine(Log.Root, $"PiiWii-Code-Capture-{site}-{DateTime.Now:yyyy-MM-dd-HHmm}.zip");
-        if (File.Exists(zip)) File.Delete(zip);
-        ZipFile.CreateFromDirectory(sessionDir, zip, CompressionLevel.Optimal, false);
-        captureEnabled = false;
-        chkContinuous.Checked = false;
-        TryDeleteSessionDirectory();
-        sessionDir = "";
-        bodiesDir = "";
-
-        if (reveal)
+        var zip = Path.Combine(Log.Root, $"PiiWii-Code-Capture-{site}-{DateTime.Now:yyyy-MM-dd-HHmmssfff}-{Guid.NewGuid():N}.zip");
+        // Pack a stable copy; the live session is never deleted or restarted by export.
+        var staging = Path.Combine(Path.GetTempPath(), "PiiWii-Code-Capture-Export-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(staging);
+        try
         {
-            SetStatus($"🟢 ZIP créé : {Path.GetFileName(zip)}");
-            Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{zip}\"") { UseShellExecute = true });
+            foreach (var file in Directory.EnumerateFiles(sessionDir, "*", SearchOption.AllDirectories).ToArray())
+            {
+                var relative = Path.GetRelativePath(sessionDir, file);
+                if (relative.Equals("SHA256SUMS.txt", StringComparison.OrdinalIgnoreCase)) continue;
+                var dest = Path.Combine(staging, relative);
+                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                File.Copy(file, dest, true);
+            }
+            await WriteHashesAsync(staging);
+            await Task.Run(() => ZipFile.CreateFromDirectory(staging, zip, CompressionLevel.Optimal, false));
         }
+        finally { try { Directory.Delete(staging, true); } catch { } }
+        lastExportPath = zip;
+        btnOpenExport.Enabled = true;
+        if (reveal) SetStatus($"🟢 ZIP créé : {Path.GetFileName(zip)} — page et capture conservées");
         return zip;
+        }
+        catch (Exception ex) { Log.Write("EXPORT", ex); SetStatus("🔴 Export interrompu — page et capture conservées"); return null; }
+        finally
+        {
+            exporting = false;
+            btnFindCode.Enabled = true;
+            btnPack.Enabled = true;
+            btnOpenSite.Enabled = true;
+            btnTargetDone.Enabled = !string.IsNullOrWhiteSpace(targetHtml);
+        }
     }
 
     private string GetSiteSlug()
@@ -1084,10 +1109,6 @@ internal sealed class MainForm : Form
                 if (!File.Exists(dst)) File.Copy(item.BodyPath!, dst, false);
             }
             catch { }
-        }
-        if (string.IsNullOrWhiteSpace(targetHtml))
-        {
-            await SaveDomFinalAsync();
         }
         await ExportHarAsync(false);
     }
@@ -1161,7 +1182,7 @@ internal sealed class MainForm : Form
     private async Task WriteReportAsync(int ok, int fail, int ignored)
     {
         var sb = new StringBuilder();
-        sb.AppendLine("PiiWii Code Capture 1.2.5");
+        sb.AppendLine("PiiWii Code Capture 1.2.6");
         sb.AppendLine($"URL : {initialUrl}");
         sb.AppendLine($"Date : {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
         sb.AppendLine($"Ressources : {CountItems()}");
